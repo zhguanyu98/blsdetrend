@@ -45,6 +45,39 @@ def chunks(lst, n):
         yield lst[i:i + n]
 
 
+def post_with_retry(payload, headers, attempts=5, backoff_s=15, timeout_s=120):
+    """POST one batch to the BLS API, retrying transient failures.
+
+    On Employment Situation morning api.bls.gov is heavily loaded and will both
+    503 ("The BLS website is busy") and simply stall past the read timeout. A
+    single transient failure used to discard the whole multi-minute pull, so we
+    retry with linear backoff.
+
+    Raises after the last attempt. That matters: the caller writes
+    b1a_wide_seriesid.csv only once the *complete* fetch succeeds, so failing
+    loudly here is what keeps a partial vintage from ever reaching disk.
+    """
+    last = None
+    for i in range(1, attempts + 1):
+        try:
+            resp = requests.post(BLS_API_V2_URL, data=json.dumps(payload),
+                                 headers=headers, timeout=timeout_s)
+            resp.raise_for_status()
+            j = resp.json()
+            if j.get("status") == "REQUEST_SUCCEEDED":
+                return j
+            last = RuntimeError(
+                f"BLS API error: status={j.get('status')} message={j.get('message')}")
+        except Exception as e:                      # timeout, 503, HTML error page, bad JSON
+            last = e
+        if i < attempts:
+            wait = backoff_s * i
+            print(f"    attempt {i}/{attempts} failed ({type(last).__name__}: {last}); "
+                  f"retrying in {wait}s…", flush=True)
+            time.sleep(wait)
+    raise RuntimeError(f"BLS API failed after {attempts} attempts: {last}")
+
+
 def fetch_bls_monthly_windowed(
     series_ids,
     start_year,
@@ -61,10 +94,17 @@ def fetch_bls_monthly_windowed(
     headers = {"Content-type": "application/json"}
     out = []
 
+    all_batches = list(chunks(list(series_ids), series_batch_size))
+    n_windows   = len(range(start_year, end_year + 1, year_window))
+    total_calls = len(all_batches) * n_windows
+    call_i      = 0
+
     for y0 in range(start_year, end_year + 1, year_window):
         y1 = min(end_year, y0 + year_window - 1)
 
-        for batch in chunks(list(series_ids), series_batch_size):
+        for batch in all_batches:
+            call_i += 1
+            print(f"  batch {call_i}/{total_calls}: {len(batch)} series, {y0}–{y1}…", flush=True)
             payload = {
                 "seriesid": batch,
                 "startyear": str(y0),
@@ -72,12 +112,7 @@ def fetch_bls_monthly_windowed(
                 "registrationkey": api_key,
             }
 
-            resp = requests.post(BLS_API_V2_URL, data=json.dumps(payload), headers=headers, timeout=60)
-            resp.raise_for_status()
-            j = resp.json()
-
-            if j.get("status") != "REQUEST_SUCCEEDED":
-                raise RuntimeError(f"BLS API error: status={j.get('status')} message={j.get('message')}")
+            j = post_with_retry(payload, headers)
 
             for s in j["Results"]["series"]:
                 sid = s["seriesID"]
