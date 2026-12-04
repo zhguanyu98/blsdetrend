@@ -40,6 +40,8 @@ def index():
         prev_label=_TABLE_DATA.get("prev_label", ""),
         revision_month_label=_TABLE_DATA.get("revision_month_label", ""),
         prelim_key=_TABLE_DATA.get("prelim_key", ""),
+        revision_month_label_2=_TABLE_DATA.get("revision_month_label_2", ""),
+        prelim_key_2=_TABLE_DATA.get("prelim_key_2", ""),
     ))
     resp.headers["Cache-Control"] = "no-store"
     return resp

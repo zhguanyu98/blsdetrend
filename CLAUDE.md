@@ -87,7 +87,8 @@ git push origin main    # triggers Render.com redeploy + GitHub Actions → GitH
 ```
 emp_recent, emp_prev, display_level, series_id, industry_name
 dev_log_level, dev_log_level_{1,3,6,9,12,15}m, dev_log_level_covid   ← option-independent
-{mon}{yyyy}_preliminary, {mon}{yyyy}_revised, revision, revision_pct  ← option-independent
+{mon}{yyyy}_preliminary, {mon}{yyyy}_revised, revision, revision_pct      ← block 1 (1st revision)
+{mon}{yyyy}_preliminary, {mon}{yyyy}_revised, revision_2, revision_pct_2  ← block 2 (2nd revision)
 mom, yoy, growth_label, mom_label, yoy_label                          ← option-independent
 
 opts["1"…"6"]: {
@@ -99,13 +100,29 @@ opts["1"…"6"]: {
 ```
 `share_covid` = share at the dynamically identified COVID shock month (max |MoM share change| in Mar–May 2020).
 
-Revision fields: `find_prerevision_snapshot()` picks the newest
-`b1a_wide_seriesid_pre_revision_<YYYY_MM>.csv` strictly older than the current data and
-diffs its last month against the same month now. `revision = revised − preliminary`;
+Revision fields: BLS revises the two months preceding each new one, so
+`find_prerevision_snapshots()` takes the **two** newest
+`b1a_wide_seriesid_pre_revision_<YYYY_MM>.csv` files strictly older than the current data
+and diffs each one's last month against the same month now — block 1 is that month's 1st
+revision, block 2 its 2nd. `revision = revised − preliminary`;
 `revision_pct = revision / preliminary` (null if preliminary is 0 or missing). Row keys
 are named for the month (`jun2026_preliminary`); `table_data.json` carries
-`revision_month`, `revision_month_label`, `prelim_key`, `revised_key` at the top level,
-so **no month is hardcoded anywhere** — the columns roll forward on their own.
+`revision_month`, `revision_month_label`, `prelim_key`, `revised_key` plus the `_2`-suffixed
+equivalents at the top level, so **no month is hardcoded anywhere** — both columns roll
+forward on their own.
+
+Block 1 deliberately keeps the original *unsuffixed* field names (`revision`,
+`revision_pct`, `prelim_key`, …) so the change is strictly additive; block 2 adds
+`revision_2` / `revision_pct_2` / `prelim_key_2` / `revised_key_2`. `N_REV_BLOCKS` and
+`REV_SFX` in `generate_data.py` control how many blocks are emitted. Every row always
+carries all four `revision*` keys (null when a snapshot is missing), and `index.html`
+guards the block-2 columns behind `{% if prelim_key_2 %}`, so a vintage with only one
+usable snapshot renders the original 13-column table unchanged.
+
+**DOM gotcha:** the block-2 sort attributes are `data-prelim2`, `data-revision2`,
+`data-revision-pct2` — *not* `data-revision-2`. HTML's dataset mapping only un-hyphenates
+before a lowercase letter, never a digit, so `data-revision-2` would read back as
+`dataset["revision-2"]` and silently break sorting.
 
 M/M and Y/Y: `growth_at()` on the employment level, anchored to *each series' own* last
 valid month (only ~175 of 842 report in the newest month, so a June-only series shows
@@ -125,9 +142,9 @@ options["1"…"6"]: {
 ```
 
 ### Homepage table columns
-Static: Industry, Lvl, latest month (000s), prev month (000s), **M/M %**, **Y/Y %**, Share (% of denom), 3M share growth, {revision month} Preliminary (000s), Revision (revised − prelim, color-coded), Revision % (%, color-coded), Denominator, → Analysis.
+Static: Industry, Lvl, latest month (000s), prev month (000s), **M/M %**, **Y/Y %**, Share (% of denom), 3M share growth, {revision month 1} Preliminary (000s), Revision (revised − prelim, color-coded), Revision % (%, color-coded), {revision month 2} Preliminary (000s), Revision (2nd revision), Revision %, Denominator, → Analysis. (16 columns with both revision blocks; 13 when only one snapshot is usable.)
 
-Sortable: `mom`, `yoy`, `share-growth`, `apr-prelim`, `revision`, `revision-pct` — the `apr-prelim` slug is a historical name and does **not** track the month.
+Sortable: `mom`, `yoy`, `share-growth`, `apr-prelim`, `revision`, `revision-pct`, `prelim-2`, `revision-2`, `revision-pct-2` — the `apr-prelim` slug is a historical name and does **not** track the month.
 The last column links to the analysis page pre-filtered to that industry.
 Removed in May 2026 update: Dev. Log Share (linear) and Dev. Log Share (HP filter) — data still generated in `generate_data.py`, just not displayed on homepage.
 

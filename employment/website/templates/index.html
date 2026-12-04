@@ -37,18 +37,26 @@
         <th data-sort-col="apr-prelim" class="sortable-col" style="cursor:pointer" title="Click to sort">{{ revision_month_label }}<br><small class="text-muted">Preliminary (000s)</small><span class="sort-icon ms-1 text-secondary">⇅</span></th>
         <th data-sort-col="revision" class="sortable-col" style="cursor:pointer" title="Click to sort">Revision<br><small class="text-muted">revised − prelim</small><span class="sort-icon ms-1 text-secondary">⇅</span></th>
         <th data-sort-col="revision-pct" class="sortable-col" style="cursor:pointer" title="Click to sort">Revision %<br><small class="text-muted">% of prelim</small><span class="sort-icon ms-1 text-secondary">⇅</span></th>
+        {% if prelim_key_2 %}
+        <th data-sort-col="prelim-2" class="sortable-col rev2-col" style="cursor:pointer" title="Click to sort">{{ revision_month_label_2 }}<br><small class="text-muted">Preliminary (000s)</small><span class="sort-icon ms-1 text-secondary">⇅</span></th>
+        <th data-sort-col="revision-2" class="sortable-col rev2-col" style="cursor:pointer" title="Click to sort">Revision<br><small class="text-muted">2nd revision</small><span class="sort-icon ms-1 text-secondary">⇅</span></th>
+        <th data-sort-col="revision-pct-2" class="sortable-col rev2-col" style="cursor:pointer" title="Click to sort">Revision %<br><small class="text-muted">% of prelim</small><span class="sort-icon ms-1 text-secondary">⇅</span></th>
+        {% endif %}
         <th>Denominator</th>
         <th title="View in Analysis page">→</th>
       </tr>
     </thead>
     <tbody>
       {% for row in rows %}
-      {% set lvl = row.display_level %}{% set prelim = row[prelim_key] if prelim_key else none %}
+      {% set lvl = row.display_level %}{% set prelim = row[prelim_key] if prelim_key else none %}{% set prelim_2 = row[prelim_key_2] if prelim_key_2 else none %}
       <tr class="lvl-{{ lvl }}{% if lvl == 0 %} table-dark fw-bold{% elif lvl == 1 %} table-secondary fw-semibold{% elif lvl == 2 %} fw-semibold{% endif %}"
           data-sid="{{ row.series_id }}" data-lvl="{{ lvl }}"
           data-apr-prelim="{{ prelim if prelim is not none else '' }}"
           data-revision="{{ row.revision if row.revision is not none else '' }}"
           data-revision-pct="{{ row.revision_pct if row.revision_pct is not none else '' }}"
+          data-prelim2="{{ prelim_2 if prelim_2 is not none else '' }}"
+          data-revision2="{{ row.revision_2 if row.revision_2 is not none else '' }}"
+          data-revision-pct2="{{ row.revision_pct_2 if row.revision_pct_2 is not none else '' }}"
           data-mom="{{ row.mom if row.mom is not none else '' }}"
           data-yoy="{{ row.yoy if row.yoy is not none else '' }}">
         <td class="industry-name" style="padding-left: {{ lvl * 16 + 8 }}px">
@@ -71,6 +79,11 @@
         <td class="text-end td-apr-prelim">{% if prelim is not none %}{{ "{:,.1f}".format(prelim) }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
         <td class="text-end td-revision"></td>
         <td class="text-end td-revision-pct"></td>
+        {% if prelim_key_2 %}
+        <td class="text-end td-prelim-2 rev2-col">{% if prelim_2 is not none %}{{ "{:,.1f}".format(prelim_2) }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+        <td class="text-end td-revision-2 rev2-col"></td>
+        <td class="text-end td-revision-pct-2 rev2-col"></td>
+        {% endif %}
         <td class="small text-muted td-denom-name"></td>
         <td class="text-center td-analysis-link"></td>
       </tr>
@@ -91,7 +104,9 @@ const ROW_GROWTH = {};
 ROW_OPTS[{{ row.series_id | tojson }}] = {{ row.opts | tojson }};
 ROW_REVISION[{{ row.series_id | tojson }}] = {
   revision: {{ row.revision | tojson }},
-  revision_pct: {{ row.revision_pct | tojson }}
+  revision_pct: {{ row.revision_pct | tojson }},
+  revision_2: {{ row.revision_2 | tojson }},
+  revision_pct_2: {{ row.revision_pct_2 | tojson }}
 };
 ROW_GROWTH[{{ row.series_id | tojson }}] = {
   mom: {{ row.mom | tojson }},
@@ -194,9 +209,16 @@ function applyOpt(opt) {
     const tdRevPct = tr.querySelector(".td-revision-pct");
     if (tdRevPct) tdRevPct.innerHTML = fmtRevisionPct(rdata.revision_pct, 2);
 
+    const tdRev2 = tr.querySelector(".td-revision-2");
+    if (tdRev2) tdRev2.innerHTML = fmtRevision(rdata.revision_2, 1);
+    const tdRevPct2 = tr.querySelector(".td-revision-pct-2");
+    if (tdRevPct2) tdRevPct2.innerHTML = fmtRevisionPct(rdata.revision_pct_2, 2);
+
     // Store as data attributes for sorting
-    tr.dataset.revision    = rdata.revision    != null ? String(rdata.revision)    : '';
-    tr.dataset.revisionPct = rdata.revision_pct != null ? String(rdata.revision_pct) : '';
+    tr.dataset.revision      = rdata.revision       != null ? String(rdata.revision)       : '';
+    tr.dataset.revisionPct   = rdata.revision_pct   != null ? String(rdata.revision_pct)   : '';
+    tr.dataset.revision2     = rdata.revision_2     != null ? String(rdata.revision_2)     : '';
+    tr.dataset.revisionPct2  = rdata.revision_pct_2 != null ? String(rdata.revision_pct_2) : '';
 
     // Denominator name
     const tdDn = tr.querySelector(".td-denom-name");
@@ -239,7 +261,7 @@ document.getElementById("denom-select").addEventListener("change", function() {
 const tbody = document.querySelector('#bls-main-table tbody');
 const origOrder = Array.from(tbody.querySelectorAll('tr[data-sid]'));
 
-const KEY_MAP = { 'share-growth': 'shareGrowth', 'mom': 'mom', 'yoy': 'yoy', 'apr-prelim': 'aprPrelim', 'revision': 'revision', 'revision-pct': 'revisionPct' };
+const KEY_MAP = { 'share-growth': 'shareGrowth', 'mom': 'mom', 'yoy': 'yoy', 'apr-prelim': 'aprPrelim', 'revision': 'revision', 'revision-pct': 'revisionPct', 'prelim-2': 'prelim2', 'revision-2': 'revision2', 'revision-pct-2': 'revisionPct2' };
 
 function applySortIcons() {
   document.querySelectorAll('th[data-sort-col]').forEach(th => {

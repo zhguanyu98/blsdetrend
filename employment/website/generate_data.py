@@ -151,51 +151,62 @@ mapping = mapping.sort_values("row_order").reset_index(drop=True)
 emp       = pd.read_csv(EMP_FILE, index_col=0, parse_dates=True)
 all_dates = emp.index
 
-# ── Pre-revision snapshot ──────────────────────────────────────────────────────
+# ── Pre-revision snapshots ─────────────────────────────────────────────────────
 # pull_data.py writes b1a_wide_seriesid_pre_revision_<YYYY_MM>.csv before each pull,
 # named for that vintage's own last month — the month that was still preliminary then.
-# Pick the newest snapshot strictly older than the current data, so the month rolls
-# forward on its own and a repeated pull cannot shadow the right vintage.
-def find_prerevision_snapshot(cutoff):
-    best = None
+# BLS revises the two months preceding the new one with every release, so we take the
+# two newest snapshots strictly older than the current data: the first gives the month
+# in its 1st revision, the second the month in its 2nd revision. Both months roll
+# forward on their own, and a repeated pull cannot shadow the right vintage.
+N_REV_BLOCKS = 2
+
+def find_prerevision_snapshots(cutoff, n=N_REV_BLOCKS):
+    """Newest n snapshots strictly older than `cutoff`, newest first."""
+    found = []
     for f in sorted(BASE.glob(PREREVIS_GLOB)):
         stem = f.stem.rsplit("pre_revision_", 1)[-1]          # "2026_06"
         try:
             stamp = pd.Timestamp(stem.replace("_", "-") + "-01")
         except ValueError:
             continue
-        if stamp < cutoff and (best is None or stamp > best[0]):
-            best = (stamp, f)
-    return best
+        if stamp < cutoff:
+            found.append((stamp, f))
+    found.sort(key=lambda t: t[0], reverse=True)
+    return found[:n]
 
-_snap = find_prerevision_snapshot(all_dates[-1])
-
-prelim_row  = None
-revised_row = None
-REVISION_MONTH = None
-REVISION_MONTH_LABEL = ""
-PRELIM_KEY  = "preliminary"
-REVISED_KEY = "revised"
-
-if _snap is not None:
-    _stamp, _path = _snap
-    emp_pre = pd.read_csv(_path, index_col=0, parse_dates=True)
+# One entry per revision month, newest first. Empty if no usable snapshot exists.
+REV_BLOCKS = []
+for _stamp, _path in find_prerevision_snapshots(all_dates[-1]):
+    emp_pre  = pd.read_csv(_path, index_col=0, parse_dates=True)
     rev_date = emp_pre.index[-1]
-    if rev_date in all_dates and rev_date < all_dates[-1]:
-        prelim_row  = emp_pre.loc[rev_date]
-        revised_row = emp.loc[rev_date]
-        REVISION_MONTH = rev_date.strftime("%Y-%m")
-        REVISION_MONTH_LABEL = rev_date.strftime("%B %Y")
-        _stem = f"{rev_date.strftime('%b').lower()}{rev_date.year}"
-        PRELIM_KEY  = f"{_stem}_preliminary"
-        REVISED_KEY = f"{_stem}_revised"
-        print(f"Revision comparison month: {REVISION_MONTH_LABEL} from {_path.name} "
-              f"({int(prelim_row.notna().sum())} series had a preliminary estimate)")
-    else:
+    if rev_date not in all_dates or rev_date >= all_dates[-1]:
         print(f"Snapshot {_path.name} ends {rev_date:%Y-%m}; current data ends "
-              f"{all_dates[-1]:%Y-%m} — skipping revision columns.")
-else:
+              f"{all_dates[-1]:%Y-%m} — skipping it.")
+        continue
+    _stem = f"{rev_date.strftime('%b').lower()}{rev_date.year}"
+    REV_BLOCKS.append({
+        "month":       rev_date.strftime("%Y-%m"),
+        "label":       rev_date.strftime("%B %Y"),
+        "prelim_key":  f"{_stem}_preliminary",
+        "revised_key": f"{_stem}_revised",
+        "prelim_row":  emp_pre.loc[rev_date],
+        "revised_row": emp.loc[rev_date],
+    })
+    print(f"Revision comparison month {len(REV_BLOCKS)}: {REV_BLOCKS[-1]['label']} "
+          f"from {_path.name} "
+          f"({int(REV_BLOCKS[-1]['prelim_row'].notna().sum())} series had a "
+          f"preliminary estimate)")
+
+if not REV_BLOCKS:
     print(f"No {PREREVIS_GLOB} older than the current data — skipping revision columns.")
+
+# Per-block suffixes: block 1 keeps the original unsuffixed field names so existing
+# consumers (template, sort JS, downstream readers) keep working unchanged.
+REV_SFX = ["", "_2"]
+
+def rev_meta(i, field):
+    """Top-level metadata field name for block i, e.g. rev_meta(1,'prelim_key')."""
+    return f"{field}{REV_SFX[i]}"
 date_strs = [d.strftime("%Y-%m-%d") for d in all_dates]
 n_dates   = len(all_dates)
 
@@ -428,14 +439,25 @@ for _, mrow in mapping.iterrows():
             "dev_raw_share_pct_covid":  peak_covid_scalar(resid_rs_np, covid_idxs),
         }
 
-    # Preliminary vs revised for the detected revision month
-    pre_val  = to_float(prelim_row[sid])  if (prelim_row  is not None and sid in prelim_row.index)  else None
-    rev_val  = to_float(revised_row[sid]) if (revised_row is not None and sid in revised_row.index) else None
-    revision = (round(rev_val - pre_val, 6) if (pre_val is not None and rev_val is not None) else None)
-    if pre_val is not None and rev_val is not None and pre_val != 0:
-        revision_pct = round((rev_val - pre_val) / pre_val, 6)
-    else:
-        revision_pct = None
+    # Preliminary vs revised, one set of fields per detected revision month.
+    # Defaults keep every key present even when a snapshot is missing, so the
+    # template and sort JS never see an absent field.
+    rev_fields = {}
+    for _i in range(N_REV_BLOCKS):
+        _sfx = REV_SFX[_i]
+        rev_fields[f"revision{_sfx}"]     = None
+        rev_fields[f"revision_pct{_sfx}"] = None
+    for _i, _blk in enumerate(REV_BLOCKS):
+        _sfx = REV_SFX[_i]
+        _pr, _rv = _blk["prelim_row"], _blk["revised_row"]
+        pre_val = to_float(_pr[sid]) if sid in _pr.index else None
+        rev_val = to_float(_rv[sid]) if sid in _rv.index else None
+        rev_fields[_blk["prelim_key"]]  = pre_val
+        rev_fields[_blk["revised_key"]] = rev_val
+        if pre_val is not None and rev_val is not None:
+            rev_fields[f"revision{_sfx}"] = round(rev_val - pre_val, 6)
+            if pre_val != 0:
+                rev_fields[f"revision_pct{_sfx}"] = round((rev_val - pre_val) / pre_val, 6)
 
     rows.append({
         "series_id":           sid,
@@ -453,19 +475,25 @@ for _, mrow in mapping.iterrows():
         "growth_label":        growth_label,
         "mom_label":           mom_label,
         "yoy_label":           yoy_label,
-        PRELIM_KEY:            pre_val,
-        REVISED_KEY:           rev_val,
-        "revision":            revision,
-        "revision_pct":        revision_pct,
+        **rev_fields,
         "opts":                opts_summary,
     })
 
 with open(DATA_OUT / "table_data.json", "w") as f:
     json.dump({"rows": rows, "last_label": last_lbl, "prev_label": prev_lbl,
                "opt_labels": {str(k): v for k, v in OPT_LABELS.items()},
-               "revision_month": REVISION_MONTH,
-               "revision_month_label": REVISION_MONTH_LABEL,
-               "prelim_key": PRELIM_KEY, "revised_key": REVISED_KEY}, f)
+               **{f"revision_month{REV_SFX[i]}":
+                      (REV_BLOCKS[i]["month"] if i < len(REV_BLOCKS) else None)
+                  for i in range(N_REV_BLOCKS)},
+               **{f"revision_month_label{REV_SFX[i]}":
+                      (REV_BLOCKS[i]["label"] if i < len(REV_BLOCKS) else "")
+                  for i in range(N_REV_BLOCKS)},
+               **{f"prelim_key{REV_SFX[i]}":
+                      (REV_BLOCKS[i]["prelim_key"] if i < len(REV_BLOCKS) else None)
+                  for i in range(N_REV_BLOCKS)},
+               **{f"revised_key{REV_SFX[i]}":
+                      (REV_BLOCKS[i]["revised_key"] if i < len(REV_BLOCKS) else None)
+                  for i in range(N_REV_BLOCKS)}}, f)
 
 print(f"  → {len(rows)} rows written to table_data.json")
 
